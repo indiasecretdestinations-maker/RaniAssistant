@@ -47,9 +47,9 @@ class MainActivity : ComponentActivity() {
 private fun MayaApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("maya_settings", 0) }
-    var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "https://api.openai.com/v1/chat/completions") ?: "") }
-    var model by remember { mutableStateOf(prefs.getString("model", "gpt-4o-mini") ?: "") }
-    var apiKey by remember { mutableStateOf(prefs.getString("api_key", "") ?: "") }
+    var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "https://generativelanguage.googleapis.com/v1beta") ?: "https://generativelanguage.googleapis.com/v1beta") }
+    var model by remember { mutableStateOf(prefs.getString("model", "gemini-3.8-flash") ?: "gemini-3.8-flash") }
+    var apiKey by remember { mutableStateOf(prefs.getString("gemini_api_key", "") ?: "") }
     var showSettings by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -57,6 +57,10 @@ private fun MayaApp() {
     val messages = remember { mutableStateListOf<ChatMessage>() }
 
     LaunchedEffect(Unit) {
+        // Migrate away from the previous OpenAI configuration and never reuse its key for Gemini.
+        if (prefs.getString("endpoint", null)?.contains("api.openai.com") == true) {
+            prefs.edit().remove("api_key").remove("endpoint").remove("model").apply()
+        }
         val saved = prefs.getString("history", null)
         if (!saved.isNullOrBlank()) {
             runCatching {
@@ -97,17 +101,25 @@ private fun MayaApp() {
         val currentKey = apiKey
         Thread {
             try {
-                val bodyMessages = JSONArray()
-                bodyMessages.put(JSONObject().put("role", "system").put("content", "You are Maya Assistant. Reply helpfully. Use Bengali when the user writes in Bengali."))
-                requestMessages.forEach { bodyMessages.put(JSONObject().put("role", it.role).put("content", it.content)) }
-                val body = JSONObject().put("model", currentModel).put("messages", bodyMessages)
-                val connection = (URL(currentEndpoint).openConnection() as HttpURLConnection).apply {
+                val contents = JSONArray()
+                requestMessages.filter { it.role == "user" || it.role == "assistant" }.forEach { message ->
+                    val role = if (message.role == "assistant") "model" else "user"
+                    contents.put(JSONObject()
+                        .put("role", role)
+                        .put("parts", JSONArray().put(JSONObject().put("text", message.content))))
+                }
+                val body = JSONObject()
+                    .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "You are Maya Assistant. Reply helpfully. Use Bengali when the user writes in Bengali."))))
+                    .put("contents", contents)
+                    .put("generationConfig", JSONObject().put("temperature", 0.7))
+                val requestUrl = "$currentEndpoint/models/$currentModel:generateContent?key=$currentKey"
+                val connection = (URL(requestUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 20000
                     readTimeout = 60000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Authorization", "Bearer $currentKey")
+
                 }
                 connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                 val status = connection.responseCode
@@ -115,8 +127,15 @@ private fun MayaApp() {
                 val responseText = stream.bufferedReader().use { it.readText() }
                 connection.disconnect()
                 if (status !in 200..299) throw IllegalStateException("API error $status: $responseText")
-                val reply = JSONObject(responseText).getJSONArray("choices")
-                    .getJSONObject(0).getJSONObject("message").getString("content")
+                val responseJson = JSONObject(responseText)
+                val candidates = responseJson.optJSONArray("candidates")
+                if (candidates == null || candidates.length() == 0) {
+                    throw IllegalStateException(responseJson.optJSONObject("error")?.optString("message") ?: "Gemini returned an empty response.")
+                }
+                val parts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                val reply = buildString {
+                    for (i in 0 until parts.length()) append(parts.getJSONObject(i).optString("text"))
+                }.trim().ifBlank { "Gemini কোনো টেক্সট উত্তর দেয়নি।" }
                 (context as? ComponentActivity)?.runOnUiThread {
                     messages.add(ChatMessage("assistant", reply))
                     saveHistory()
@@ -243,7 +262,7 @@ private fun MayaApp() {
                     TextButton(onClick = {
                         prefs.edit().putString("endpoint", endpoint.trim())
                             .putString("model", model.trim())
-                            .putString("api_key", apiKey.trim()).apply()
+                            .putString("gemini_api_key", apiKey.trim()).apply()
                         showSettings = false
                         error = ""
                     }) { Text("Save") }
