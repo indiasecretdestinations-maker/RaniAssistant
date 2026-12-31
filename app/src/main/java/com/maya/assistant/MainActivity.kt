@@ -60,6 +60,9 @@ private fun MayaApp() {
         // Migrate away from the previous OpenAI configuration and never reuse its key for Gemini.
         if (prefs.getString("endpoint", null)?.contains("api.openai.com") == true) {
             prefs.edit().remove("api_key").remove("endpoint").remove("model").apply()
+            endpoint = "https://generativelanguage.googleapis.com/v1beta"
+            model = "gemini-3.8-flash"
+            apiKey = prefs.getString("gemini_api_key", "") ?: ""
         }
         val saved = prefs.getString("history", null)
         if (!saved.isNullOrBlank()) {
