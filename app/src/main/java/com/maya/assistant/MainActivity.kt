@@ -1,0 +1,254 @@
+package com.maya.assistant
+
+import android.content.Intent
+import android.os.Bundle
+import android.speech.RecognizerIntent
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+private data class ChatMessage(val role: String, val content: String)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MayaApp() }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MayaApp() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("maya_settings", 0) }
+    var endpoint by remember { mutableStateOf(prefs.getString("endpoint", "https://api.openai.com/v1/chat/completions") ?: "") }
+    var model by remember { mutableStateOf(prefs.getString("model", "gpt-4o-mini") ?: "") }
+    var apiKey by remember { mutableStateOf(prefs.getString("api_key", "") ?: "") }
+    var showSettings by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val messages = remember { mutableStateListOf<ChatMessage>() }
+
+    LaunchedEffect(Unit) {
+        val saved = prefs.getString("history", null)
+        if (!saved.isNullOrBlank()) {
+            runCatching {
+                val array = JSONArray(saved)
+                for (i in 0 until array.length()) {
+                    val item = array.getJSONObject(i)
+                    messages.add(ChatMessage(item.getString("role"), item.getString("content")))
+                }
+            }
+        }
+        if (messages.isEmpty()) {
+            messages.add(ChatMessage("assistant", "হ্যালো! আমি Maya Assistant। কীভাবে সাহায্য করতে পারি?"))
+        }
+    }
+
+    fun saveHistory() {
+        val array = JSONArray()
+        messages.forEach { array.put(JSONObject().put("role", it.role).put("content", it.content)) }
+        prefs.edit().putString("history", array.toString()).apply()
+    }
+
+    fun sendMessage() {
+        val prompt = draft.trim()
+        if (prompt.isEmpty() || busy) return
+        if (apiKey.isBlank()) {
+            error = "প্রথমে Settings থেকে Cloud AI API Key যোগ করুন।"
+            showSettings = true
+            return
+        }
+        messages.add(ChatMessage("user", prompt))
+        draft = ""
+        busy = true
+        error = ""
+        saveHistory()
+        val requestMessages = messages.toList()
+        val currentEndpoint = endpoint
+        val currentModel = model
+        val currentKey = apiKey
+        Thread {
+            try {
+                val bodyMessages = JSONArray()
+                bodyMessages.put(JSONObject().put("role", "system").put("content", "You are Maya Assistant. Reply helpfully. Use Bengali when the user writes in Bengali."))
+                requestMessages.forEach { bodyMessages.put(JSONObject().put("role", it.role).put("content", it.content)) }
+                val body = JSONObject().put("model", currentModel).put("messages", bodyMessages)
+                val connection = (URL(currentEndpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 20000
+                    readTimeout = 60000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Authorization", "Bearer $currentKey")
+                }
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val status = connection.responseCode
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                val responseText = stream.bufferedReader().use { it.readText() }
+                connection.disconnect()
+                if (status !in 200..299) throw IllegalStateException("API error $status: $responseText")
+                val reply = JSONObject(responseText).getJSONArray("choices")
+                    .getJSONObject(0).getJSONObject("message").getString("content")
+                (context as? ComponentActivity)?.runOnUiThread {
+                    messages.add(ChatMessage("assistant", reply))
+                    saveHistory()
+                    busy = false
+                }
+            } catch (e: Exception) {
+                (context as? ComponentActivity)?.runOnUiThread {
+                    error = e.message ?: "Cloud AI request failed."
+                    busy = false
+                }
+            }
+        }.start()
+    }
+
+    val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) draft = if (draft.isBlank()) spoken else "$draft $spoken"
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-IN")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "বলুন...")
+            }
+            runCatching { speechLauncher.launch(intent) }.onFailure { error = "এই ডিভাইসে voice input চালু করা যায়নি।" }
+        } else error = "Voice input-এর জন্য microphone permission প্রয়োজন।"
+    }
+
+    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF246BFD), secondary = Color(0xFF5B8CFF), background = Color(0xFFF5F8FF))) {
+        Scaffold(
+            topBar = {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Maya Assistant", fontWeight = FontWeight.Bold, color = Color(0xFF172B55))
+                            Text("Your cloud-powered assistant", fontSize = 11.sp, color = Color.Gray)
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { showSettings = true }) {
+                            Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color(0xFF246BFD))
+                        }
+                    },
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.White)
+                )
+            },
+            bottomBar = {
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(Color.White).imePadding().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(onClick = { permissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO) }) {
+                        Icon(Icons.Default.Mic, contentDescription = "Voice input", tint = Color(0xFF246BFD))
+                    }
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("মেসেজ লিখুন...") },
+                        maxLines = 4,
+                        shape = RoundedCornerShape(24.dp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
+                    )
+                    IconButton(
+                        onClick = { sendMessage() },
+                        enabled = !busy && draft.isNotBlank(),
+                        modifier = Modifier.background(Color(0xFF246BFD), CircleShape)
+                    ) {
+                        Icon(Icons.Default.Send, contentDescription = "Send", tint = Color.White)
+                    }
+                }
+            },
+            containerColor = Color(0xFFF5F8FF)
+        ) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(messages) { message ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (message.role == "user") Arrangement.End else Arrangement.Start
+                        ) {
+                            Surface(
+                                color = if (message.role == "user") Color(0xFF246BFD) else Color.White,
+                                shape = RoundedCornerShape(18.dp),
+                                shadowElevation = 1.dp,
+                                modifier = Modifier.widthIn(max = 310.dp)
+                            ) {
+                                Text(
+                                    message.content,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                    color = if (message.role == "user") Color.White else Color(0xFF1B2A49),
+                                    lineHeight = 21.sp
+                                )
+                            }
+                        }
+                    }
+                    if (busy) item { Text("Maya লিখছে…", color = Color.Gray, fontSize = 13.sp) }
+                }
+                if (error.isNotBlank()) {
+                    Text(error, color = Color(0xFFB3261E), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
+                }
+            }
+        }
+
+        if (showSettings) {
+            AlertDialog(
+                onDismissRequest = { showSettings = false },
+                title = { Text("Cloud AI Settings") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("OpenAI-compatible API ব্যবহার করুন। নিজের API key নিরাপদে দিন।", fontSize = 12.sp, color = Color.Gray)
+                        OutlinedTextField(endpoint, { endpoint = it }, label = { Text("Chat Completions URL") }, singleLine = true)
+                        OutlinedTextField(model, { model = it }, label = { Text("Model") }, singleLine = true)
+                        OutlinedTextField(apiKey, { apiKey = it }, label = { Text("API Key") }, singleLine = true)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        prefs.edit().putString("endpoint", endpoint.trim())
+                            .putString("model", model.trim())
+                            .putString("api_key", apiKey.trim()).apply()
+                        showSettings = false
+                        error = ""
+                    }) { Text("Save") }
+                },
+                dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } }
+            )
+        }
+    }
+}
