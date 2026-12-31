@@ -7,7 +7,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -23,6 +31,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -51,6 +61,7 @@ private fun MayaApp() {
     var model by remember { mutableStateOf(prefs.getString("model", "gemini-3.8-flash") ?: "gemini-3.8-flash") }
     var apiKey by remember { mutableStateOf(prefs.getString("gemini_api_key", "") ?: "") }
     var showSettings by remember { mutableStateOf(false) }
+    var showLiveVoice by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -179,6 +190,9 @@ private fun MayaApp() {
                         }
                     },
                     actions = {
+                        IconButton(onClick = { showLiveVoice = true }) {
+                            Icon(Icons.Default.GraphicEq, contentDescription = "Live Voice", tint = Color(0xFF246BFD))
+                        }
                         IconButton(onClick = { showSettings = true }) {
                             Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color(0xFF246BFD))
                         }
@@ -187,7 +201,7 @@ private fun MayaApp() {
                 )
             },
             bottomBar = {
-                Row(
+                if (!showLiveVoice) Row(
                     modifier = Modifier.fillMaxWidth().background(Color.White).imePadding().padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -215,7 +229,13 @@ private fun MayaApp() {
             },
             containerColor = Color(0xFFF5F8FF)
         ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding)) {
+            if (showLiveVoice) {
+                LiveVoiceScreen(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    onClose = { showLiveVoice = false },
+                    onMicClick = { permissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO) }
+                )
+            } else Column(Modifier.fillMaxSize().padding(padding)) {
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(16.dp),
@@ -272,6 +292,92 @@ private fun MayaApp() {
                 },
                 dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } }
             )
+        }
+    }
+}
+
+ 
+@Composable
+private fun LiveVoiceScreen(
+    modifier: Modifier = Modifier,
+    onClose: () -> Unit,
+    onMicClick: () -> Unit
+) {
+    val transition = rememberInfiniteTransition(label = "maya_voice_orb")
+    val pulse by transition.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(tween(1800), RepeatMode.Reverse),
+        label = "orb_pulse"
+    )
+    val glow by transition.animateFloat(
+        initialValue = 0.20f,
+        targetValue = 0.48f,
+        animationSpec = infiniteRepeatable(tween(1800), RepeatMode.Reverse),
+        label = "orb_glow"
+    )
+
+    Box(modifier = modifier.fillMaxSize().background(Color(0xFFF5F8FF))) {
+        IconButton(
+            onClick = onClose,
+            modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                .background(Color.White, CircleShape)
+        ) {
+            Icon(Icons.Default.Close, contentDescription = "Close Live Voice", tint = Color(0xFF18345F))
+        }
+
+        Column(
+            modifier = Modifier.align(Alignment.Center).fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(26.dp)
+        ) {
+            Text("Maya Live", fontSize = 27.sp, fontWeight = FontWeight.Bold, color = Color(0xFF172B55))
+            Text("আপনার কথা শুনতে প্রস্তুত", color = Color(0xFF71809B), fontSize = 15.sp)
+
+            Box(
+                modifier = Modifier.size(270.dp).graphicsLayer {
+                    scaleX = pulse
+                    scaleY = pulse
+                },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier.size(260.dp).background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF72B7FF).copy(alpha = glow),
+                                Color(0xFF246BFD).copy(alpha = glow * 0.42f),
+                                Color.Transparent
+                            )
+                        ),
+                        CircleShape
+                    )
+                )
+                Box(
+                    Modifier.size(190.dp)
+                        .border(1.dp, Color(0xFF83B8FF).copy(alpha = 0.55f), CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(Color(0xFF8BD4FF), Color(0xFF347BFF), Color(0xFF1746B8))
+                            ),
+                            CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.GraphicEq, contentDescription = "Maya voice orb",
+                        tint = Color.White, modifier = Modifier.size(76.dp))
+                }
+            }
+
+            Text("মাইক্রোফোনে চাপ দিয়ে কথা বলুন", color = Color(0xFF526783), fontSize = 14.sp)
+            IconButton(
+                onClick = onMicClick,
+                modifier = Modifier.size(76.dp).background(Color(0xFF246BFD), CircleShape)
+            ) {
+                Icon(Icons.Default.Mic, contentDescription = "Start voice input",
+                    tint = Color.White, modifier = Modifier.size(34.dp))
+            }
+            Text("Live Voice interface preview", color = Color(0xFF9AA8BC), fontSize = 11.sp)
         }
     }
 }
